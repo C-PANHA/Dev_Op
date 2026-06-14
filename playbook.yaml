@@ -1,0 +1,181 @@
+---
+- name: Deploy two Laravel sites on Apache
+  hosts: servers
+  become: true
+
+  tasks:
+    - name: Install Apache, PHP, Composer, Node.js tooling, and Git
+      ansible.builtin.apt:
+        name: "{{ apache_packages }}"
+        state: present
+        update_cache: true
+
+    - name: Install prerequisites for NodeSource
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - gnupg
+        state: present
+        update_cache: true
+
+    - name: Add NodeSource repository
+      ansible.builtin.shell: curl -fsSL {{ nodejs_setup_script }} | bash -
+      args:
+        creates: /etc/apt/sources.list.d/nodesource.list
+      changed_when: true
+
+    - name: Install Node.js with npm
+      ansible.builtin.apt:
+        name: nodejs
+        state: present
+        update_cache: true
+
+    - name: Ensure Apache is enabled and running
+      ansible.builtin.service:
+        name: apache2
+        state: started
+        enabled: true
+
+    - name: Enable Apache rewrite module
+      ansible.builtin.command: a2enmod rewrite
+      register: apache_rewrite_module
+      changed_when: "'already enabled' not in apache_rewrite_module.stdout"
+
+    - name: Check Apache virtual host configuration
+      ansible.builtin.command: apache2ctl -S
+      register: apache_vhost_state
+      changed_when: false
+      failed_when: false
+
+    - name: Create application directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ web_user }}"
+        group: "{{ web_group }}"
+        mode: "0755"
+      loop: "{{ sites }}"
+
+    - name: Clone or update Laravel repositories
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ item.path }}"
+        version: "{{ repo_version }}"
+        update: true
+        force: true
+      become_user: "{{ web_user }}"
+      environment:
+        HOME: "/var/www"
+      loop: "{{ sites }}"
+
+    - name: Render Laravel .env files
+      ansible.builtin.template:
+        src: env.j2
+        dest: "{{ item.path }}/.env"
+        owner: "{{ web_user }}"
+        group: "{{ web_group }}"
+        mode: "0644"
+      loop: "{{ sites }}"
+
+    - name: Install PHP dependencies with Composer
+      ansible.builtin.command: composer install --no-interaction --no-dev --optimize-autoloader
+      args:
+        chdir: "{{ item.path }}"
+      become_user: "{{ web_user }}"
+      environment:
+        HOME: "/var/www"
+      loop: "{{ sites }}"
+
+    - name: Install Node dependencies
+      ansible.builtin.command: npm install
+      args:
+        chdir: "{{ item.path }}"
+      become_user: "{{ web_user }}"
+      environment:
+        HOME: "/var/www"
+      loop: "{{ sites }}"
+
+    - name: Build frontend assets
+      ansible.builtin.command: npm run build
+      args:
+        chdir: "{{ item.path }}"
+      become_user: "{{ web_user }}"
+      environment:
+        HOME: "/var/www"
+      loop: "{{ sites }}"
+
+    - name: Ensure writable Laravel folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ web_user }}"
+        group: "{{ web_group }}"
+        mode: "0775"
+      loop:
+        - /var/www/html/staging/storage
+        - /var/www/html/staging/bootstrap/cache
+        - /var/www/html/production/storage
+        - /var/www/html/production/bootstrap/cache
+
+    - name: Deploy Apache virtual host files
+      ansible.builtin.template:
+        src: apache-site.conf.j2
+        dest: "/etc/apache2/sites-available/{{ item.name }}.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ sites }}"
+      notify: Restart Apache
+
+    - name: Disable default Apache site
+      ansible.builtin.file:
+        path: /etc/apache2/sites-enabled/000-default.conf
+        state: absent
+      notify: Restart Apache
+
+    - name: Enable Laravel Apache sites
+      ansible.builtin.file:
+        src: "/etc/apache2/sites-available/{{ item.name }}.conf"
+        dest: "/etc/apache2/sites-enabled/{{ item.name }}.conf"
+        state: link
+      loop: "{{ sites }}"
+      notify: Restart Apache
+
+    - name: Test Apache configuration
+      ansible.builtin.command: apache2ctl configtest
+      register: apache_config_test
+      changed_when: false
+
+    - name: Build deployment summary
+      ansible.builtin.set_fact:
+        deployment_summary: |
+          Apache vhost status:
+          {{ apache_vhost_state.stdout | default('No output') }}
+
+          Apache config test:
+          {{ apache_config_test.stdout | default('No output') }}
+
+          Sites deployed:
+          {% for site in sites %}
+          - {{ site.name }} => {{ site.document_root }}
+          {% endfor %}
+
+    - name: Send deployment report by email
+      ansible.builtin.mail:
+        host: "{{ smtp_host }}"
+        port: "{{ smtp_port }}"
+        to: "{{ mail_to }}"
+        from: "{{ mail_from }}"
+        subject: "TP05 Laravel deployment report"
+        body: "{{ deployment_summary }}"
+      delegate_to: localhost
+      run_once: true
+      when:
+        - mail_to is defined
+        - mail_to | length > 0
+
+  handlers:
+    - name: Restart Apache
+      ansible.builtin.service:
+        name: apache2
+        state: restarted

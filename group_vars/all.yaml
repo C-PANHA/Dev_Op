@@ -1,0 +1,46 @@
+web_user: www-data
+web_group: www-data
+web_root: /var/www/html
+repo_url: https://github.com/srengty/tp05-2026.git
+repo_version: main
+php_version: "8.3"
+
+apache_packages:
+  - apache2
+  - git
+  - curl
+  - unzip
+  - composer
+  - php8.3
+  - libapache2-mod-php8.3
+  - php8.3-cli
+  - php8.3-common
+  - php8.3-mysql
+  - php8.3-xml
+  - php8.3-mbstring
+  - php8.3-curl
+  - php8.3-zip
+  - php8.3-gd
+  - php8.3-intl
+  - php8.3-bcmath
+
+nodejs_setup_script: https://deb.nodesource.com/setup_20.x
+
+sites:
+  - name: staging
+    server_name: staging.local
+    path: "{{ web_root }}/staging"
+    document_root: "{{ web_root }}/staging/public"
+    app_env: local
+    db_name: staging_db
+  - name: production
+    server_name: production.local
+    path: "{{ web_root }}/production"
+    document_root: "{{ web_root }}/production/public"
+    app_env: production
+    db_name: prod_db
+
+mail_to: admin@example.com
+mail_from: ansible@localhost
+smtp_host: localhost
+smtp_port: 25
